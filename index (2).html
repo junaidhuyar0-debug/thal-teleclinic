@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Thal TeleClinic</title>
+<link rel="manifest" href="manifest.json"><meta name="theme-color" content="#0f766e"><link rel="icon" href="icon-192.png"><link rel="apple-touch-icon" href="icon-192.png">
+<style>
+:root{--g:#0f766e;--bg:#f6f8f8;--c:#fff;--t:#14211f;--m:#5b6b68;--b:#d9e2e0}
+@media(prefers-color-scheme:dark){:root{--bg:#0e1514;--c:#162220;--t:#e8f1ef;--m:#93a8a4;--b:#2a3b38}}
+*{box-sizing:border-box}body{margin:0;font:16px system-ui,sans-serif;background:var(--bg);color:var(--t)}
+main{max-width:520px;margin:auto;padding:14px 14px 90px}
+h1{font-size:20px;margin:6px 0 12px}
+.card{background:var(--c);border:1px solid var(--b);border-radius:12px;padding:12px;margin:10px 0}
+input,textarea,button{font:inherit;width:100%;padding:11px;border-radius:10px;border:1px solid var(--b);background:var(--c);color:var(--t);margin:5px 0}
+button{background:var(--g);color:#fff;border:0;font-weight:600}
+button.alt{background:transparent;color:var(--g);border:1px solid var(--g)}
+.chips{display:flex;flex-wrap:wrap;gap:8px}.chips button{width:auto;padding:9px 13px}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--c);border-top:1px solid var(--b)}
+nav button{width:auto;flex:1;font-size:14px;background:none;color:var(--m);border:0;border-radius:0;margin:0;padding:15px 4px}
+nav button.on{color:var(--g)}
+.m{color:var(--m);font-size:14px}.tag{font-size:12px;padding:2px 8px;border-radius:99px;background:var(--b)}
+#toast{position:fixed;top:10px;left:10px;right:10px;background:#111;color:#fff;padding:12px;border-radius:10px;display:none;z-index:9}
+.bub{max-width:82%;padding:8px 11px;border-radius:12px;margin:5px 0;background:var(--b);white-space:pre-wrap;word-break:break-word}.bub.me{margin-left:auto;background:var(--g);color:#fff}#msgs{min-height:40vh}.row3{display:grid;grid-template-columns:1fr 1fr 70px;gap:6px}
+</style></head><body>
+<main id="app"></main><nav id="nav"></nav><div id="toast"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script>
+const SB_URL='https://fnctjzpurdlvhpcdgmtr.supabase.co';
+const SB_KEY='sb_publishable_iniZmO_0fo3Z0QWCM73zmg_TT9FwM5J';
+const db=supabase.createClient(SB_URL,SB_KEY);
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pk={timeZone:'Asia/Karachi'};
+const fmt=d=>new Date(d).toLocaleString('en-PK',{...pk,dateStyle:'medium',timeStyle:'short'});
+let me,cfg,tab='book',type='video',parent=null,timer,did;
+const say=m=>{const t=$('#toast');t.textContent=m;t.style.display='block';setTimeout(()=>t.style.display='none',4500)};
+const run=async p=>{try{const r=await p;if(r.error)throw r.error;return r.data??true}catch(e){say(e.message||'Something went wrong');return false}};
+
+function authView(){
+  let signup=false;
+  $('#nav').innerHTML='';
+  $('#app').innerHTML=`<h1>Thal TeleClinic</h1><div class="card"><h3 id="at">Login</h3>
+  <div id="su" hidden><input id="nm" placeholder="Full name"><input id="ph" placeholder="Mobile 03XXXXXXXXX" inputmode="tel"></div>
+  <input id="em" type="email" placeholder="Email"><input id="pw" type="password" placeholder="Password (min 6)">
+  <button id="go">Login</button><button class="alt" id="sw">New patient? Create account</button></div>`;
+  $('#sw').onclick=()=>{signup=!signup;$('#su').hidden=!signup;$('#go').textContent=signup?'Create account':'Login';$('#at').textContent=signup?'Create account':'Login';$('#sw').textContent=signup?'Have an account? Login':'New patient? Create account'};
+  $('#go').onclick=async()=>{
+    const em=$('#em').value.trim(),pw=$('#pw').value;
+    const r=signup?await db.auth.signUp({email:em,password:pw,options:{data:{full_name:$('#nm').value.trim(),phone:$('#ph').value.trim()}}}):await db.auth.signInWithPassword({email:em,password:pw});
+    if(r.error)return say(r.error.message);
+    if(!r.data.session)return say('Confirm your email, then login');
+    boot();
+  };
+}
+
+async function boot(){
+  const {data:{session}}=await db.auth.getSession();
+  if(!session)return authView();
+  const p=await run(db.from('profiles').select('*').eq('id',session.user.id).single());
+  const c=await run(db.from('clinic_settings').select('*').single());
+  if(!p||!c)return authView();
+  me=p;cfg=c;if(me.role==='doctor'&&!did){tab='dv';did=1}show();
+}
+
+function show(){clearInterval(timer);
+  const t=[['book','Book'],['visits','My visits']];
+  if(me.role==='doctor')t.unshift(['dv','Schedule'],['doc','Payments']);
+  t.push(['out','Logout']);
+  $('#nav').innerHTML=t.map(([k,l])=>`<button data-k="${k}" class="${k===tab?'on':''}">${l}</button>`).join('');
+  $('#nav').querySelectorAll('button').forEach(b=>b.onclick=async()=>{
+    if(b.dataset.k==='out'){await db.auth.signOut();return authView()}
+    tab=b.dataset.k;show();
+  });
+  ({book:bookView,visits:visitsView,doc:docView,dv:schedView})[tab]();
+}
+
+async function bookView(){
+  const fee={audio:cfg.audio_fee,video:cfg.video_fee,text:cfg.text_fee};
+  $('#app').innerHTML=`<h1>Hello, ${esc(me.full_name||'')}</h1>${parent?'<div class="card"><b>Follow-up visit</b><div class="m">Free if inside the follow-up window.</div></div>':''}
+  <div class="m">Online consultations are not for emergencies. In an emergency, go to the nearest hospital.</div><div class="card"><b>1. Consultation type</b><div class="chips" id="ty">${['video','audio','text'].map(t=>`<button data-t="${t}">${t} · Rs ${fee[t]}</button>`).join('')}</div>
+  <textarea id="rs" rows="2" placeholder="Main complaint / reason"></textarea></div>
+  <div class="card"><b>2. Pick a time</b> <span class="m">(Pakistan time)</span><div id="sl" class="m">Loading…</div></div>`;
+  const mark=()=>$('#ty').querySelectorAll('button').forEach(x=>x.className=x.dataset.t===type?'':'alt');
+  $('#ty').querySelectorAll('button').forEach(b=>b.onclick=()=>{type=b.dataset.t;mark()});mark();
+  const s=await run(db.from('slots').select('id,starts_at').eq('is_booked',false).gt('starts_at',new Date().toISOString()).order('starts_at'));
+  if(!s)return;
+  if(!s.length||s===true){$('#sl').textContent='No free slots right now. Please check later.';return}
+  const g={};
+  s.forEach(x=>{const d=new Date(x.starts_at).toLocaleDateString('en-PK',{...pk,weekday:'short',day:'numeric',month:'short'});(g[d]??=[]).push(x)});
+  $('#sl').innerHTML=Object.entries(g).map(([d,a])=>`<p><b>${d}</b></p><div class="chips">${a.map(x=>`<button class="alt" data-s="${x.id}">${new Date(x.starts_at).toLocaleTimeString('en-PK',{...pk,hour:'numeric',minute:'2-digit'})}</button>`).join('')}</div>`).join('');
+  $('#sl').querySelectorAll('button').forEach(b=>b.onclick=async()=>{
+    if(!confirm(`Book ${type} consultation (Rs ${fee[type]})?`))return;
+    const r=await run(db.rpc('book_appointment',{p_slot:b.dataset.s,p_type:type,p_reason:$('#rs').value.trim()||null,p_parent:parent}));
+    if(r){parent=null;tab='visits';show()}
+  });
+}
+
+function extra(x){
+  if(x.status==='pending_payment')return `<div class="m">Send Rs ${x.fee_pkr} to Easypaisa <b>${esc(cfg.easypaisa_number)}</b> (${esc(cfg.easypaisa_title)}), then enter the details:</div>
+  <input class="tid" placeholder="Transaction ID (TID)"><input class="amt" type="number" value="${x.fee_pkr}">
+  <input class="snd" placeholder="Your Easypaisa number" inputmode="tel"><input class="shot" type="file" accept="image/*">
+  <button class="pay" data-id="${x.id}">Submit payment</button>`;
+  if(x.status==='pending_verification')return '<div class="m">Payment received. Waiting for the doctor to verify.</div>';
+  if(x.status==='rejected')return '<div class="m">Payment could not be verified. Please book again.</div>';
+  if(x.status==='confirmed'||x.status==='completed'){
+    const call=x.type==='text'?'':`<button onclick="window.open('https://meet.jit.si/${x.room_id}','_blank')">Join ${x.type} call</button>`;
+    const fu=new Date(x.slots.starts_at).getTime()+cfg.followup_days*864e5>Date.now()?`<button class="alt" data-fu="${x.id}">Book follow-up (free)</button>`:'';
+    return call+`<button class="alt" data-chat="${x.id}">Open chat</button><button class="alt" data-rx="${x.id}">Download prescription</button>`+fu;
+  }
+  return '';
+}
+
+async function visitsView(){
+  $('#app').innerHTML='<h1>My visits</h1><div id="v" class="m">Loading…</div>';
+  const a=await run(db.from('appointments').select('*,slots(starts_at)').eq('patient_id',me.id).order('created_at',{ascending:false}));
+  if(!a)return;
+  $('#v').innerHTML=(a===true||!a.length)?'<div class="card">No visits yet.</div>':a.map(x=>`<div class="card"><b>${esc(x.type)}</b> · ${fmt(x.slots.starts_at)} <span class="tag">${x.status.replace('_',' ')}</span>
+  <div class="m">Fee Rs ${x.fee_pkr}</div>${extra(x)}</div>`).join('');
+  $('#v').querySelectorAll('.pay').forEach(b=>b.onclick=async()=>{
+    const c=b.closest('.card'),f=c.querySelector('.shot').files[0];
+    let path=null;b.disabled=true;
+    if(f){
+      path=`${me.id}/${b.dataset.id}-${Date.now()}.${(f.name.split('.').pop()||'jpg').toLowerCase()}`;
+      const u=await db.storage.from('payment-proofs').upload(path,f,{contentType:f.type});
+      if(u.error){b.disabled=false;return say(u.error.message)}
+    }
+    const r=await run(db.rpc('submit_payment',{p_appointment:b.dataset.id,p_tid:c.querySelector('.tid').value,p_amount:+c.querySelector('.amt').value,p_sender:c.querySelector('.snd').value||null,p_proof:path}));
+    b.disabled=false;if(r)visitsView();
+  });
+  wire($('#v'));
+}
+
+async function docView(){
+  $('#app').innerHTML='<h1>Payments to verify</h1><div id="d" class="m">Loading…</div>';
+  const p=await run(db.from('payments').select('*,profiles(full_name,phone),appointments(type,fee_pkr,slots(starts_at))').eq('status','submitted').order('created_at'));
+  if(!p)return;
+  $('#d').innerHTML=(p===true||!p.length)?'<div class="card">Nothing waiting.</div>':p.map(x=>`<div class="card"><b>${esc(x.profiles?.full_name)}</b> · ${esc(x.profiles?.phone)}
+  <div>${esc(x.appointments.type)} · ${fmt(x.appointments.slots.starts_at)}</div>
+  <div>TID <b>${esc(x.tid)}</b> · Rs ${x.amount_pkr} <span class="m">(fee ${x.appointments.fee_pkr})</span></div>
+  <div class="m">From ${esc(x.sender_number||'-')}</div>
+  ${x.proof_path?`<button class="alt sh" data-p="${esc(x.proof_path)}">View screenshot</button>`:''}
+  <button class="ok" data-id="${x.id}">Approve</button><button class="alt no" data-id="${x.id}">Reject</button></div>`).join('');
+  $('#d').querySelectorAll('.sh').forEach(b=>b.onclick=async()=>{
+    const w=window.open('','_blank');
+    const r=await db.storage.from('payment-proofs').createSignedUrl(b.dataset.p,600);
+    if(r.error){w&&w.close();return say(r.error.message)}
+    if(w)w.location=r.data.signedUrl;
+  });
+  $('#d').querySelectorAll('.ok,.no').forEach(b=>b.onclick=async()=>{
+    const yes=b.classList.contains('ok');
+    if(!confirm(yes?'Approve this payment?':'Reject this payment?'))return;
+    if(await run(db.rpc('review_payment',{p_payment:b.dataset.id,p_approve:yes})))docView();
+  });
+}
+
+const back=()=>{clearInterval(timer);show()};
+function wire(root){
+  root.querySelectorAll('[data-chat]').forEach(b=>b.onclick=()=>chatView(b.dataset.chat));
+  root.querySelectorAll('[data-fu]').forEach(b=>b.onclick=()=>{parent=b.dataset.fu;tab='book';show()});
+  root.querySelectorAll('[data-wr]').forEach(b=>b.onclick=()=>rxForm(b.dataset.wr));
+  root.querySelectorAll('[data-rem]').forEach(b=>b.onclick=()=>{
+    const ph=b.dataset.ph.replace(/\D/g,'').replace(/^0/,'92');
+    window.open(`https://wa.me/${ph}?text=`+encodeURIComponent(`Reminder from ${cfg.clinic_name}: your ${b.dataset.ty} consultation is on ${b.dataset.t} (Pakistan time). Open the app: ${location.origin+location.pathname}`),'_blank');
+  });
+  root.querySelectorAll('[data-rx]').forEach(b=>b.onclick=async()=>{
+    const r=await run(db.from('prescriptions').select('pdf_path').eq('appointment_id',b.dataset.rx).order('created_at',{ascending:false}).limit(1));
+    if(!r)return;
+    if(!r.length||!r[0].pdf_path)return say('No prescription yet');
+    const w=window.open('','_blank');
+    const u=await db.storage.from('prescriptions').createSignedUrl(r[0].pdf_path,600);
+    if(u.error){w&&w.close();return say(u.error.message)}
+    if(w)w.location=u.data.signedUrl;
+  });
+}
+
+async function chatView(id){
+  clearInterval(timer);
+  $('#app').innerHTML=`<button class="alt" id="bk" style="width:auto">&larr; Back</button><h1>Chat</h1><div id="msgs"></div>
+  <div class="card"><textarea id="tx" rows="2" placeholder="Type a message"></textarea><button id="sd">Send</button></div>`;
+  $('#bk').onclick=back;
+  let n=-1;
+  const load=async()=>{
+    const m=await db.from('messages').select('*').eq('appointment_id',id).order('created_at');
+    if(m.error||m.data.length===n)return;
+    n=m.data.length;
+    $('#msgs').innerHTML=m.data.map(x=>`<div class="bub ${x.sender_id===me.id?'me':''}">${esc(x.body)}</div>`).join('')||'<div class="m">No messages yet.</div>';
+    scrollTo(0,document.body.scrollHeight);
+  };
+  $('#sd').onclick=async()=>{
+    const t=$('#tx').value.trim();if(!t)return;
+    if(await run(db.from('messages').insert({appointment_id:id,sender_id:me.id,body:t}))){$('#tx').value='';load()}
+  };
+  load();timer=setInterval(load,4000);
+}
+
+async function schedView(){
+  $('#app').innerHTML=`<h1>Schedule</h1><details class="card"><summary><b>Add time slots</b> <span class="m">(Pakistan time)</span></summary>
+  <div class="m">From date</div><input id="f1" type="date"><div class="m">To date</div><input id="f2" type="date">
+  <div class="m">Start time</div><input id="t1" type="time" value="18:00"><div class="m">End time</div><input id="t2" type="time" value="21:00">
+  <div class="m">Minutes per visit</div><input id="mn" type="number" value="20"><button id="gs">Create slots</button></details><div id="s" class="m">Loading…</div>`;
+  const t0=new Date().toLocaleDateString('en-CA',pk);
+  $('#f1').value=t0;$('#f2').value=new Date(new Date(t0+'T00:00:00Z').getTime()+6*864e5).toISOString().slice(0,10);
+  $('#gs').onclick=genSlots;
+  const a=await run(db.from('appointments').select('*,slots(starts_at),profiles(full_name,phone)').in('status',['confirmed','completed']).limit(60));
+  if(!a)return;
+  a.sort((p,q)=>(p.status==='completed')-(q.status==='completed')||new Date(p.slots.starts_at)-new Date(q.slots.starts_at));
+  $('#s').innerHTML=!a.length?'<div class="card">No confirmed visits yet.</div>':a.map(x=>`<div class="card"><b>${esc(x.profiles?.full_name)}</b> · ${esc(x.profiles?.phone)}
+  <div>${esc(x.type)} · ${fmt(x.slots.starts_at)} <span class="tag">${x.status}</span></div><div class="m">${esc(x.reason||'')}</div>
+  ${x.type==='text'?'':`<button onclick="window.open('https://meet.jit.si/${x.room_id}','_blank')">Start ${x.type} call</button>`}
+  <button class="alt" data-chat="${x.id}">Chat</button><button class="alt" data-wr="${x.id}">Write prescription</button>${x.status==='confirmed'?`<button class="alt" data-rem="1" data-ph="${esc(x.profiles?.phone||'')}" data-t="${esc(fmt(x.slots.starts_at))}" data-ty="${esc(x.type)}">WhatsApp reminder</button>`:''}</div>`).join('');
+  wire($('#s'));
+}
+
+async function rxForm(id){
+  const a=await run(db.from('appointments').select('*,profiles(full_name,phone)').eq('id',id).single());
+  if(!a)return;
+  $('#app').innerHTML=`<button class="alt" id="bk" style="width:auto">&larr; Back</button><h1>Prescription</h1><div class="m">${esc(a.profiles.full_name)} · ${esc(a.profiles.phone)}</div>
+  <div class="card"><input id="dx" placeholder="Diagnosis"><div id="md"></div><button class="alt" id="am">+ Add medicine</button>
+  <textarea id="ad" rows="3" placeholder="Advice / instructions"></textarea><button id="sv">Save and make PDF</button></div><div id="out"></div>`;
+  const add=()=>{const d=document.createElement('div');d.className='card';d.innerHTML='<input class="mn" placeholder="Medicine (name, strength)"><div class="row3"><input class="ds" placeholder="Dose"><input class="fq" placeholder="Times/day"><input class="dy" placeholder="Days"></div>';$('#md').append(d)};
+  add();$('#am').onclick=add;$('#bk').onclick=back;
+  $('#sv').onclick=async()=>{
+    const meds=[...document.querySelectorAll('#md .card')].map(c=>({name:c.querySelector('.mn').value.trim(),dose:c.querySelector('.ds').value.trim(),freq:c.querySelector('.fq').value.trim(),days:c.querySelector('.dy').value.trim()})).filter(m=>m.name);
+    const dx=$('#dx').value.trim(),ad=$('#ad').value.trim();
+    if(!meds.length&&!ad)return say('Add a medicine or advice');
+    $('#sv').disabled=true;
+    const p=new window.jspdf.jsPDF();let y=18;
+    const L=(t,s=11,b=0)=>{p.setFont('helvetica',b?'bold':'normal');p.setFontSize(s);p.splitTextToSize(t,178).forEach(l=>{if(y>280){p.addPage();y=18}p.text(l,16,y);y+=s*0.5+2})};
+    L(cfg.clinic_name||'',16,1);L(`Dr ${cfg.doctor_name}${cfg.pmdc_no?'   |   PMDC: '+cfg.pmdc_no:''}`);y+=2;p.line(16,y,194,y);y+=8;
+    L(`Patient: ${a.profiles.full_name}     Phone: ${a.profiles.phone||''}`);
+    L(`Date: ${new Date().toLocaleDateString('en-GB',pk)}     Visit: ${a.type} consultation`);y+=3;
+    if(dx){L('Diagnosis: '+dx,11,1);y+=2}
+    L('Rx',14,1);
+    meds.forEach((m,i)=>L(`${i+1}. ${m.name}${m.dose?' - '+m.dose:''}${m.freq?' - '+m.freq+' times/day':''}${m.days?' - '+m.days+' days':''}`));
+    if(ad){y+=3;L('Advice:',11,1);L(ad)}
+    y+=4;L(`Follow-up: free within ${cfg.followup_days} days of this consultation.`,10);
+    const path=`${a.patient_id}/${id}-${Date.now()}.pdf`;
+    const u=await db.storage.from('prescriptions').upload(path,p.output('blob'),{contentType:'application/pdf'});
+    if(u.error){$('#sv').disabled=false;return say(u.error.message)}
+    const ok=await run(db.from('prescriptions').insert({appointment_id:id,patient_id:a.patient_id,diagnosis:dx||null,medicines:meds,advice:ad||null,pdf_path:path}));
+    if(!ok){$('#sv').disabled=false;return}
+    await db.from('appointments').update({status:'completed'}).eq('id',id);
+    const s=await db.storage.from('prescriptions').createSignedUrl(path,604800);
+    const url=s.data?.signedUrl,ph=(a.profiles.phone||'').replace(/\D/g,'').replace(/^0/,'92');
+    $('#out').innerHTML='<div class="card"><b>Saved. The patient can also download it in the app.</b><button id="op">Open PDF</button><button class="alt" id="wa">Send on WhatsApp</button></div>';
+    $('#op').onclick=()=>window.open(url,'_blank');
+    $('#wa').onclick=()=>window.open(`https://wa.me/${ph}?text=${encodeURIComponent(`Your prescription from ${cfg.clinic_name}: ${url}`)}`,'_blank');
+  };
+}
+
+async function genSlots(){
+  const d1=$('#f1').value,d2=$('#f2').value,t1=$('#t1').value,t2=$('#t2').value,m=+$('#mn').value;
+  if(!d1||!d2||!t1||!t2||!(m>=5))return say('Fill every field (minutes: 5 or more)');
+  const hm=t=>{const[a,b]=t.split(':');return a*60+ +b};
+  const f=(ds,n)=>`${ds}T${String(Math.floor(n/60)).padStart(2,'0')}:${String(n%60).padStart(2,'0')}:00+05:00`;
+  const rows=[];
+  for(let d=new Date(d1+'T00:00:00Z');d<=new Date(d2+'T00:00:00Z')&&rows.length<1500;d=new Date(d.getTime()+864e5)){
+    const ds=d.toISOString().slice(0,10);
+    for(let x=hm(t1);x+m<=hm(t2);x+=m){const st=f(ds,x);if(new Date(st)>new Date())rows.push({starts_at:st,ends_at:f(ds,x+m)})}
+  }
+  if(!rows.length)return say('No future slots in that range');
+  if(await run(db.from('slots').upsert(rows,{onConflict:'starts_at',ignoreDuplicates:true})))say(rows.length+' slots added');
+}
+
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
+boot();
+</script></body></html>
